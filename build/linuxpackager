@@ -43,6 +43,10 @@ echo "--------------------"
 
 mkdir -p dist/debian/usr/share/audiobookshelf
 node scripts/fetch-client-react-runtime.js --out dist/debian/usr/share/audiobookshelf/client-react
+ROUTER_BASE_PATH=/audiobookshelf node --input-type=module -e "\
+  const m = await import('./dist/debian/usr/share/audiobookshelf/client-react/scripts/rewriteBuildBasePath.mjs'); \
+  if (!m.rewriteBuildBasePath('./dist/debian/usr/share/audiobookshelf/client-react/.next', m.getConfiguredBasePath())) throw new Error('Base path was not applied');"
+mkdir -p dist/debian/usr/share/audiobookshelf/client-react/.next/cache
 
 # Package contents: directories 0755, files 0644 (including the systemd unit).
 # Maintainer scripts must stay executable so dpkg can run them.

@@ -15,10 +15,12 @@ const is = require('./libs/requestIp/isJs')
 const fileUtils = require('./utils/fileUtils')
 const { sweepUploadTempFiles } = require('./utils/fileUploadMiddleware')
 const { toNumber } = require('./utils/index')
-const { getRequestOrigin } = require('./utils/requestUtils')
+const { getRequestOrigin, isPermissiveTrustProxyInput, parseTrustProxy, sanitizeProxyHeadersMiddleware, createRefreshRscGuardMiddleware } = require('./utils/requestUtils')
+const { prepareReactClientDir } = require('./utils/reactClientRuntime')
 const Logger = require('./Logger')
 
 const Auth = require('./Auth')
+const TokenManager = require('./auth/TokenManager')
 const Watcher = require('./Watcher')
 const Database = require('./Database')
 const SocketAuthority = require('./SocketAuthority')
@@ -305,6 +307,15 @@ class Server {
     await this.init()
 
     const app = express()
+    if (isPermissiveTrustProxyInput(process.env.TRUST_PROXY)) {
+      Logger.warn('[Server] TRUST_PROXY=true trusts arbitrary spoofed proxy headers; clamping to 1 hop. Set an explicit hop count (e.g. 1) or proxy subnet (e.g. "loopback").')
+    }
+    const trustProxy = parseTrustProxy(process.env.TRUST_PROXY)
+    if (trustProxy !== false) {
+      app.set('trust proxy', trustProxy)
+      Logger.info(`[Server] Express trust proxy set to ${JSON.stringify(trustProxy)}`)
+    }
+    app.use(sanitizeProxyHeadersMiddleware(app))
 
     app.use((req, res, next) => {
       if (!global.ServerSettings.allowIframe) {
@@ -448,11 +459,11 @@ class Server {
     if (!String(ReactClientPath || '').trim()) {
       throw new Error('REACT_CLIENT_PATH is required. Set it to a React client runtime, or in development run `npm run fetch-client`.')
     }
-    const reactClientDir = Path.resolve(ReactClientPath)
+    const { clientDir: reactClientDir, isClientCheckout } = await prepareReactClientDir(ReactClientPath, global.RouterBasePath, global.MetadataPath)
+    process.env.REACT_CLIENT_PATH = reactClientDir
     process.chdir(reactClientDir)
     // A client checkout has src/. A prebuilt runtime, such as the one fetched by
     // `npm run fetch-client`, has no sources.
-    const isClientCheckout = await fs.pathExists(Path.join(reactClientDir, 'src'))
     if (isClientCheckout) {
       Logger.info(`Using React client checkout at ${reactClientDir}`)
     } else {
@@ -483,6 +494,7 @@ class Server {
     } else {
       Logger.info(`[Server] Next client has no basePath; leaving Express-stripped URLs as-is`)
     }
+    router.use(createRefreshRscGuardMiddleware(TokenManager.verifyRefreshToken))
     router.all('*', (req, res) => {
       // Next is configured with the same base path as this router, but Express strips the mount
       // prefix from req.url, so put it back. The bare mount path is passed through without a
@@ -494,7 +506,14 @@ class Server {
         const search = queryIndex === -1 ? '' : req.url.slice(queryIndex)
         req.url = `${req.baseUrl}${pathname === '/' ? '' : pathname}${search}`
       }
-      handle(req, res)
+      Promise.resolve(handle(req, res)).catch((error) => {
+        Logger.error(`[Server] Next request handler failed for ${req.method} ${req.url}`, error)
+        if (!res.headersSent) {
+          res.sendStatus(500)
+        } else if (!res.writableEnded) {
+          res.end()
+        }
+      })
     })
 
     const unixSocketPrefix = 'unix/'

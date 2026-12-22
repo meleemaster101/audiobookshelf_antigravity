@@ -38,7 +38,7 @@ function stripAllTags(html, shouldDecodeEntities = true) {
 
   // Decoding can reveal a tag that was only encoded. Strip those, and keep
   // decoding plain text such as "&amp;" once no tag remains.
-  for (let pass = 0; pass < 5; pass++) {
+  for (let pass = 0; pass < 10; pass++) {
     const decoded = decodeHTMLEntities(text)
     if (decoded === text) return text
     if (!decoded.includes('<')) {
@@ -51,12 +51,20 @@ function stripAllTags(html, shouldDecodeEntities = true) {
     text = stripped
   }
 
-  return text
+  return text.includes('<') ? sanitizeHtml(text, sanitizerOptions) : text
 }
 module.exports.stripAllTags = stripAllTags
 
 function decodeHTMLEntities(strToDecode) {
-  return strToDecode.replace(/\&([^;]+);?/g, function (entity) {
+  return strToDecode.replace(/&(?:#[xX]([0-9a-fA-F]+);?|#([0-9]+);?|([a-zA-Z][a-zA-Z0-9]*);?)/g, function (entity, hex, dec) {
+    if (hex !== undefined || dec !== undefined) {
+      const codePoint = hex !== undefined ? parseInt(hex, 16) : parseInt(dec, 10)
+      if (codePoint === 0) return ''
+      if (Number.isFinite(codePoint) && codePoint > 0 && codePoint <= 0x10ffff && (codePoint < 0xd800 || codePoint > 0xdfff)) {
+        return String.fromCodePoint(codePoint)
+      }
+      return entity
+    }
     if (entity in entities) {
       return entities[entity]
     }

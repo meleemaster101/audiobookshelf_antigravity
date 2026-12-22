@@ -1,3 +1,5 @@
+> **AI Disclosure:** This repository is a private, AI-modified fork of [advplyr/audiobookshelf](https://github.com/advplyr/audiobookshelf). The unauthenticated security hardening, performance fixes, build/workflow updates, documentation notes, and associated tests added on top of upstream commit `6ab988ea` were generated and verified with the assistance of AI (Antigravity). Please review all changes before deploying to production.
+
 <br />
 <div align="center">
    <img alt="Audiobookshelf Banner" src="https://github.com/advplyr/audiobookshelf/raw/master/images/banner.svg" width="600">
@@ -84,6 +86,8 @@ See [install docs](https://audiobookshelf.org/docs/category/installation)
 #### Important! Audiobookshelf requires a websocket connection.
 
 #### Note: Using a subfolder is supported with no additional changes but the path must be `/audiobookshelf` (this is not changeable). See [discussion](https://github.com/advplyr/audiobookshelf/discussions/3535)
+
+#### Note: When running behind a reverse proxy, set `TRUST_PROXY=1` (or your proxy's hop count/subnet, e.g. `loopback`) so login rate limiting keys on client IPs rather than the proxy IP and forwarded host/proto headers are accepted only from the proxy.
 
 See [reverse proxy docs](https://audiobookshelf.org/docs/category/reverse-proxy)
 

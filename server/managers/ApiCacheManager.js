@@ -13,12 +13,25 @@ class ApiCacheManager {
   modelsInvalidatingPersonalized = new Set(['mediaProgress'])
   modelsInvalidatingMe = new Set(['session', 'mediaProgress', 'playbackSession', 'device'])
 
-  constructor(cache = new LRUCache(this.defaultCacheOptions), ttlOptions = this.defaultTtlOptions) {
-    this.cache = cache
+  constructor(cache = null, ttlOptions = this.defaultTtlOptions) {
+    this.cache =
+      cache ||
+      new LRUCache({
+        ...this.defaultCacheOptions,
+        dispose: (_value, key, reason) => {
+          if (reason !== 'set') this.untrackKey(key)
+        }
+      })
     this.ttlOptions = ttlOptions
     this.globalVersion = 0
     this.personalizedVersion = 0
     this.meVersion = 0
+    this.trackedKeys = new Map()
+    this.personalizedKeysByUser = new Map()
+    this.meKeysByUser = new Map()
+    this.userPersonalizedVersions = new Map()
+    this.userMeVersions = new Map()
+    this.hasUnscopedEntries = false
   }
 
   init(database = Database) {
@@ -36,56 +49,181 @@ class ApiCacheManager {
     return 'unknown'
   }
 
-  getCacheVersion(url) {
-    if (PERSONALIZED_URL_PATTERN.test(url) || RECENT_EPISODES_URL_PATTERN.test(url)) {
-      return this.globalVersion + this.personalizedVersion
+  getUserScope(user) {
+    return user?.id || user?.username || ''
+  }
+
+  extractAffectedUserIds(model, hook = null) {
+    if (!model) return null
+    if (hook === 'afterUpsert' && Array.isArray(model)) {
+      return this.extractAffectedUserIds(model[0])
     }
-    if (ME_URL_PATTERN.test(url)) {
-      return this.globalVersion + this.meVersion
+    if (Array.isArray(model)) {
+      const ids = new Set()
+      for (const item of model) {
+        if (typeof item?.userId !== 'string' || !item.userId) return null
+        ids.add(item.userId)
+      }
+      return ids.size ? ids : null
+    }
+    if (typeof model.userId === 'string' && model.userId) {
+      return new Set([model.userId])
+    }
+    const whereUserId = model.where?.userId
+    if (typeof whereUserId === 'string' && whereUserId) {
+      return new Set([whereUserId])
+    }
+    if (Array.isArray(whereUserId) && whereUserId.length && whereUserId.every((id) => typeof id === 'string' && id)) {
+      return new Set(whereUserId)
+    }
+    return null
+  }
+
+  classifySlice(url) {
+    if (PERSONALIZED_URL_PATTERN.test(url) || RECENT_EPISODES_URL_PATTERN.test(url)) return 'personalized'
+    if (ME_URL_PATTERN.test(url)) return 'me'
+    return null
+  }
+
+  trackKey(cacheKey, userScope, url, hasUserId) {
+    this.untrackKey(cacheKey)
+    const slice = this.classifySlice(url)
+    this.trackedKeys.set(cacheKey, { userScope, slice })
+    if (!hasUserId) {
+      this.hasUnscopedEntries = true
+    }
+    const indexMap = slice === 'personalized' ? this.personalizedKeysByUser : slice === 'me' ? this.meKeysByUser : null
+    if (!indexMap) return
+    let set = indexMap.get(userScope)
+    if (!set) {
+      set = new Set()
+      indexMap.set(userScope, set)
+    }
+    set.add(cacheKey)
+  }
+
+  untrackKey(cacheKey) {
+    const entry = this.trackedKeys.get(cacheKey)
+    if (!entry) return
+    this.trackedKeys.delete(cacheKey)
+    const indexMap = entry.slice === 'personalized' ? this.personalizedKeysByUser : entry.slice === 'me' ? this.meKeysByUser : null
+    if (!indexMap) return
+    const set = indexMap.get(entry.userScope)
+    if (set) {
+      set.delete(cacheKey)
+      if (!set.size) indexMap.delete(entry.userScope)
+    }
+  }
+
+  clearIndexes() {
+    this.trackedKeys.clear()
+    this.personalizedKeysByUser.clear()
+    this.meKeysByUser.clear()
+    this.userPersonalizedVersions.clear()
+    this.userMeVersions.clear()
+    this.hasUnscopedEntries = false
+  }
+
+  clearUserSlice(indexMap, userId) {
+    const keys = indexMap.get(userId)
+    if (!keys) return 0
+    let removed = 0
+    for (const key of [...keys]) {
+      this.trackedKeys.delete(key)
+      if (this.cache.delete(key)) removed++
+    }
+    indexMap.delete(userId)
+    return removed
+  }
+
+  clearSliceIndex(indexMap) {
+    let removed = 0
+    for (const keys of indexMap.values()) {
+      for (const key of [...keys]) {
+        this.trackedKeys.delete(key)
+        if (this.cache.delete(key)) removed++
+      }
+    }
+    indexMap.clear()
+    return removed
+  }
+
+  getCacheVersion(url, userScope = null) {
+    const slice = this.classifySlice(url)
+    if (slice === 'personalized') {
+      return this.globalVersion + this.personalizedVersion + (userScope ? this.userPersonalizedVersions.get(userScope) || 0 : 0)
+    }
+    if (slice === 'me') {
+      return this.globalVersion + this.meVersion + (userScope ? this.userMeVersions.get(userScope) || 0 : 0)
     }
     return this.globalVersion
   }
 
-  clearByUrlPattern(urlPattern) {
-    let removed = 0
-    for (const key of this.cache.keys()) {
-      try {
-        const parsed = JSON.parse(key)
-        if (typeof parsed?.url === 'string' && urlPattern.test(parsed.url)) {
-          if (this.cache.delete(key)) removed++
+  clearUserProgressSlices(modelName, hook, userIds = null) {
+    const invalidatePersonalized = this.modelsInvalidatingPersonalized.has(modelName)
+    const invalidateMe = this.modelsInvalidatingMe.has(modelName)
+    let removedPersonalized = 0
+    let removedMe = 0
+
+    if (userIds && userIds.size && !this.hasUnscopedEntries) {
+      for (const userId of userIds) {
+        if (invalidatePersonalized) {
+          this.userPersonalizedVersions.set(userId, (this.userPersonalizedVersions.get(userId) || 0) + 1)
+          removedPersonalized += this.clearUserSlice(this.personalizedKeysByUser, userId)
         }
-      } catch {
-        if (this.cache.delete(key)) removed++
+        if (invalidateMe) {
+          this.userMeVersions.set(userId, (this.userMeVersions.get(userId) || 0) + 1)
+          removedMe += this.clearUserSlice(this.meKeysByUser, userId)
+        }
+      }
+    } else {
+      if (invalidatePersonalized) {
+        this.personalizedVersion++
+        removedPersonalized = this.clearSliceIndex(this.personalizedKeysByUser)
+      }
+      if (invalidateMe) {
+        this.meVersion++
+        removedMe = this.clearSliceIndex(this.meKeysByUser)
       }
     }
-    return removed
-  }
 
-  clearUserProgressSlices(modelName, hook) {
-    let removedPersonalized = 0
-    let removedRecentEpisodes = 0
-    if (this.modelsInvalidatingPersonalized.has(modelName)) {
-      this.personalizedVersion++
-      removedPersonalized = this.clearByUrlPattern(PERSONALIZED_URL_PATTERN)
-      removedRecentEpisodes = this.clearByUrlPattern(RECENT_EPISODES_URL_PATTERN)
+    // Fallback single pass for entries inserted directly into an injected cache outside middleware (e.g. unit tests)
+    if (typeof this.cache.keys === 'function' && (this.cache.size || 0) > this.trackedKeys.size) {
+      for (const key of [...this.cache.keys()]) {
+        if (this.trackedKeys.has(key)) continue
+        try {
+          const parsed = JSON.parse(key)
+          const url = parsed?.url
+          if (typeof url !== 'string') {
+            if (this.cache.delete(key)) removedMe++
+            continue
+          }
+          if (invalidatePersonalized && (PERSONALIZED_URL_PATTERN.test(url) || RECENT_EPISODES_URL_PATTERN.test(url))) {
+            if (this.cache.delete(key)) removedPersonalized++
+          } else if (invalidateMe && ME_URL_PATTERN.test(url)) {
+            if (this.cache.delete(key)) removedMe++
+          }
+        } catch {
+          this.cache.delete(key)
+        }
+      }
     }
-    let removedMe = 0
-    if (this.modelsInvalidatingMe.has(modelName)) {
-      this.meVersion++
-      removedMe = this.clearByUrlPattern(ME_URL_PATTERN)
-    }
-    Logger.debug(`[ApiCacheManager] ${modelName}.${hook}: cleared user-progress cache slices (personalized=${removedPersonalized}, recentEpisodes=${removedRecentEpisodes}, me=${removedMe})`)
+
+    Logger.debug(`[ApiCacheManager] ${modelName}.${hook}: cleared user-progress cache slices (personalized=${removedPersonalized}, me=${removedMe})`)
   }
 
   clear(model, hook) {
+    if (Array.isArray(model) && model.length === 0) return
+
     const modelName = this.getModelName(model)
     if (this.highChurnModels.has(modelName)) {
-      this.clearUserProgressSlices(modelName, hook)
+      this.clearUserProgressSlices(modelName, hook, this.extractAffectedUserIds(model, hook))
       return
     }
 
     Logger.debug(`[ApiCacheManager] ${modelName}.${hook}: Clearing cache`)
     this.globalVersion++
+    this.clearIndexes()
     this.cache.clear()
   }
 
@@ -97,6 +235,7 @@ class ApiCacheManager {
 
     this.init()
     this.globalVersion++
+    this.clearIndexes()
     this.cache.clear()
   }
 
@@ -123,10 +262,15 @@ class ApiCacheManager {
         res.send(cached.body)
         return
       }
-      const requestCacheVersion = this.getCacheVersion(key.url)
+      const userScope = this.getUserScope(req.user)
+      const hasUserId = Boolean(req.user?.id)
+      if (!hasUserId) {
+        this.hasUnscopedEntries = true
+      }
+      const requestCacheVersion = this.getCacheVersion(key.url, userScope)
       res.originalSend = res.send
       res.send = (body) => {
-        if (this.getCacheVersion(key.url) !== requestCacheVersion) {
+        if (this.getCacheVersion(key.url, userScope) !== requestCacheVersion) {
           Logger.debug(`[ApiCacheManager] Skipping cache set for invalidated in-flight request: ${stringifiedKey}`)
         } else {
           Logger.debug(`[ApiCacheManager] Cache miss: ${stringifiedKey}`)
@@ -136,6 +280,9 @@ class ApiCacheManager {
             this.cache.set(stringifiedKey, cached, this.ttlOptions)
           } else {
             this.cache.set(stringifiedKey, cached)
+          }
+          if (typeof this.cache.has !== 'function' || this.cache.has(stringifiedKey)) {
+            this.trackKey(stringifiedKey, userScope, key.url, hasUserId)
           }
         }
         res.originalSend(body)

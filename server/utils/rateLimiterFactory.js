@@ -1,3 +1,4 @@
+const net = require('net')
 const { rateLimit, RateLimitRequestHandler } = require('express-rate-limit')
 const Logger = require('../Logger')
 
@@ -7,13 +8,67 @@ const Logger = require('../Logger')
 class RateLimiterFactory {
   static DEFAULT_WINDOW_MS = 10 * 60 * 1000 // 10 minutes
   static DEFAULT_MAX = 40 // 40 attempts
-  static LOCAL_LOGIN_KEY = 'local-login'
+  static UNKNOWN_IP_KEY = 'unknown-ip'
   static UNKNOWN_USER_KEY = 'unknown-user'
 
   constructor() {
     this.authRateLimiter = null
     this.passwordChangeRateLimiter = null
     this.disabledLimiter = null
+  }
+
+  /**
+   * Collapse an IPv6 address to its `/64` prefix so rotating host bits cannot bypass rate limits.
+   *
+   * @param {string} ip
+   * @returns {string}
+   */
+  normalizeIpv6To64(ip) {
+    let working = ip.toLowerCase()
+    const lastColon = working.lastIndexOf(':')
+    if (working.includes('.') && lastColon !== -1) {
+      const ipv4Part = working.slice(lastColon + 1)
+      const octets = ipv4Part.split('.').map(Number)
+      if (octets.length === 4 && octets.every((n) => Number.isInteger(n) && n >= 0 && n <= 255)) {
+        const high = ((octets[0] << 8) | octets[1]).toString(16)
+        const low = ((octets[2] << 8) | octets[3]).toString(16)
+        working = `${working.slice(0, lastColon + 1)}${high}:${low}`
+      }
+    }
+
+    const [headRaw, tailRaw = ''] = working.split('::')
+    const head = headRaw ? headRaw.split(':').filter(Boolean) : []
+    const tail = tailRaw ? tailRaw.split(':').filter(Boolean) : []
+    const missing = Math.max(0, 8 - head.length - tail.length)
+    const full = working.includes('::') ? [...head, ...Array(missing).fill('0'), ...tail] : head
+    const prefix = full.slice(0, 4).map((group) => group.replace(/^0+/, '') || '0')
+    return `${prefix.join(':')}::/64`
+  }
+
+  /**
+   * Resolve client IP from Express `req.ip` (socket address unless TRUST_PROXY is enabled).
+   * Maps IPv4-mapped IPv6 to IPv4 and groups IPv6 clients by `/64` prefix.
+   *
+   * @param {import('express').Request} req
+   * @returns {string}
+   */
+  getClientIpKey(req) {
+    const rawIp = req.ip || req.socket?.remoteAddress || ''
+    if (!rawIp || typeof rawIp !== 'string') {
+      return RateLimiterFactory.UNKNOWN_IP_KEY
+    }
+    let ip = rawIp.trim()
+    const zoneIndex = ip.indexOf('%')
+    if (zoneIndex !== -1) {
+      ip = ip.slice(0, zoneIndex)
+    }
+    if (ip.toLowerCase().startsWith('::ffff:')) {
+      return ip.slice(7)
+    }
+    if (net.isIPv6(ip)) {
+      return this.normalizeIpv6To64(ip)
+    }
+    return ip
   }
 
   /**
@@ -83,14 +138,17 @@ class RateLimiterFactory {
       legacyHeaders: false,
       keyGenerator,
       skipSuccessfulRequests: true,
+      validate: {
+        xForwardedForHeader: false
+      },
       handler: (req, res) => {
         const userAgent = req.get('User-Agent') || 'Unknown'
         const endpoint = req.path
         const method = req.method
         const userId = req.user?.id
-        const userLabel = userId ? `, User: ${userId}` : ''
+        const subjectLabel = userId ? `, User: ${userId}` : `, IP: ${this.getClientIpKey(req)}`
 
-        Logger.warn(`[RateLimiter] Rate limit exceeded - Endpoint: ${method} ${endpoint}${userLabel}, User-Agent: ${userAgent}`)
+        Logger.warn(`[RateLimiter] Rate limit exceeded - Endpoint: ${method} ${endpoint}${subjectLabel}, User-Agent: ${userAgent}`)
 
         res.status(429).json({
           error: config.message
@@ -117,8 +175,9 @@ class RateLimiterFactory {
 
     this.logCustomLimiterConfig(config)
 
-    // One process-wide bucket of failed local logins. Do not key on client IP headers.
-    this.authRateLimiter = this.createLimiter(config, () => RateLimiterFactory.LOCAL_LOGIN_KEY)
+    // Key failed local logins by Express req.ip (socket address unless TRUST_PROXY is explicitly enabled)
+    // so spoofed headers are ignored by default and distinct IPs do not lock each other out.
+    this.authRateLimiter = this.createLimiter(config, (req) => this.getClientIpKey(req))
 
     Logger.debug(`[RateLimiterFactory] Created auth rate limiter: ${config.max} failed attempts per ${config.windowMs / 1000 / 60} minutes`)
 

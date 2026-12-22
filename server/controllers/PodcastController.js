@@ -88,9 +88,10 @@ function sendErrorResult(res, result) {
  * @param {object} [options]
  * @param {boolean} [options.expanded=false] - Load full expanded `LibraryItem`s (including `libraryFiles` and all `podcastEpisodes`) for mutations / socket broadcasts; otherwise query minimal attributes and only the requested episodes.
  * @param {boolean} [options.requirePayload=false] - Require every entry to include a non-null `payload` object (returns `400` otherwise).
+ * @param {boolean} [options.includeLibraryFiles=false] - Include `libraryFiles` on minimal `LibraryItem` rows (used by batch delete).
  * @returns {Promise<{ errorStatus?: number, errorMessage?: string, resolvedEpisodes?: Array<{ libraryItem: import('../models/LibraryItem'), episode: import('../models/PodcastEpisode'), entry: any }>, matchedLibraryItemCount?: number }>}
  */
-async function resolveRequestedPodcastEpisodes(requestedEpisodes, user, { expanded = false, requirePayload = false } = {}) {
+async function resolveRequestedPodcastEpisodes(requestedEpisodes, user, { expanded = false, requirePayload = false, includeLibraryFiles = false } = {}) {
   const validated = validateEpisodeBatchEntries(requestedEpisodes, { requirePayload })
   if (validated.errorStatus) return validated
 
@@ -99,7 +100,7 @@ async function resolveRequestedPodcastEpisodes(requestedEpisodes, user, { expand
     ? await Database.libraryItemModel.findAllExpandedWhere({ id: libraryItemIds, mediaType: 'podcast' })
     : await Database.libraryItemModel.findAll({
         where: { id: libraryItemIds, mediaType: 'podcast' },
-        attributes: PODCAST_LIBRARY_ITEM_ATTRIBUTES,
+        attributes: includeLibraryFiles ? [...PODCAST_LIBRARY_ITEM_ATTRIBUTES, 'libraryFiles'] : PODCAST_LIBRARY_ITEM_ATTRIBUTES,
         include: [{ model: Database.podcastModel, attributes: PODCAST_ACCESS_ATTRIBUTES, required: true }]
       })
 
@@ -197,9 +198,9 @@ async function removeEpisodeAudioFiles(episodes) {
  * Delete episodes, their media progress, and update each affected podcast's libraryFiles and numEpisodes in one transaction.
  *
  * @param {string[]} removedEpisodeIds
- * @param {Map<import('../models/LibraryItem'), import('../models/PodcastEpisode')[]>} matchedByLibraryItem
+ * @param {Map<string, { libraryItem: import('../models/LibraryItem'), podcastId: string, episodes: import('../models/PodcastEpisode')[] }>} matchedByLibraryItemId
  */
-async function deleteEpisodesInTransaction(removedEpisodeIds, matchedByLibraryItem) {
+async function deleteEpisodesInTransaction(removedEpisodeIds, matchedByLibraryItemId) {
   await Database.sequelize.transaction(async (transaction) => {
     const mediaProgressRemoved = await Database.mediaProgressModel.destroy({
       where: { mediaItemId: removedEpisodeIds },
@@ -214,22 +215,49 @@ async function deleteEpisodesInTransaction(removedEpisodeIds, matchedByLibraryIt
       transaction
     })
 
-    for (const [libraryItem, episodesToRemove] of matchedByLibraryItem) {
-      const removedIdSet = new Set(episodesToRemove.map((ep) => ep.id))
-      const removedInoSet = new Set(episodesToRemove.map((ep) => ep.audioFile?.ino).filter(Boolean))
+    const podcastIds = [...new Set([...matchedByLibraryItemId.values()].map((m) => m.podcastId))]
+    const countRows = await Database.podcastEpisodeModel.findAll({
+      attributes: ['podcastId', [Database.sequelize.fn('COUNT', Database.sequelize.col('id')), 'episodeCount']],
+      where: { podcastId: podcastIds },
+      group: ['podcastId'],
+      raw: true,
+      transaction
+    })
+    const countsByPodcastId = new Map(countRows.map((row) => [row.podcastId, Number(row.episodeCount)]))
 
-      const remainingEpisodes = (libraryItem.media.podcastEpisodes || []).filter((ep) => !removedIdSet.has(ep.id))
-      libraryItem.media.podcastEpisodes = remainingEpisodes
-      libraryItem.media.dataValues.podcastEpisodes = remainingEpisodes
-
+    for (const { libraryItem, podcastId, episodes } of matchedByLibraryItemId.values()) {
+      const removedInoSet = new Set(episodes.map((ep) => ep.audioFile?.ino).filter(Boolean))
       libraryItem.libraryFiles = (libraryItem.libraryFiles || []).filter((file) => !removedInoSet.has(file.ino))
       libraryItem.changed('libraryFiles', true)
       await libraryItem.save({ transaction })
 
-      libraryItem.media.numEpisodes = remainingEpisodes.length
-      await libraryItem.media.save({ transaction })
+      await Database.podcastModel.update({ numEpisodes: countsByPodcastId.get(podcastId) || 0 }, { where: { id: podcastId }, transaction })
     }
   })
+}
+
+/**
+ * Load expanded items and emit `item_updated` only when at least one authorized socket client is connected.
+ * Errors are logged and swallowed so a committed mutation never reports 500.
+ *
+ * @param {string[]} libraryItemIds
+ * @param {(libraryItem: import('../models/LibraryItem')) => string} logMessageForItem
+ */
+async function emitUpdatedPodcastItems(libraryItemIds, logMessageForItem) {
+  if (!libraryItemIds.length || !SocketAuthority.hasAuthorizedClients()) return
+
+  try {
+    const expandedItems = await Database.libraryItemModel.findAllExpandedWhere({ id: libraryItemIds })
+    const expandedById = new Map(expandedItems.map((li) => [li.id, li]))
+    for (const libraryItemId of libraryItemIds) {
+      const libraryItem = expandedById.get(libraryItemId)
+      if (!libraryItem) continue
+      Logger.info(logMessageForItem(libraryItem))
+      SocketAuthority.libraryItemEmitter('item_updated', libraryItem)
+    }
+  } catch (error) {
+    Logger.error('[PodcastController] Failed to broadcast podcast item updates', error)
+  }
 }
 
 /**
@@ -712,7 +740,7 @@ class PodcastController {
 
     try {
       const resolved = await resolveRequestedPodcastEpisodes(req.body, req.user, {
-        expanded: true,
+        expanded: false,
         requirePayload: true
       })
       if (resolved.errorStatus) return sendErrorResult(res, resolved)
@@ -721,7 +749,7 @@ class PodcastController {
         return res.status(404).send('Episodes not found')
       }
 
-      const updatedLibraryItems = new Set()
+      const updatedLibraryItemIds = new Set()
       let episodesUpdated = 0
 
       await Database.sequelize.transaction(async (transaction) => {
@@ -732,16 +760,16 @@ class PodcastController {
           episode.set(updatePayload)
           if (episode.changed()) {
             await episode.save({ transaction })
-            updatedLibraryItems.add(libraryItem)
+            updatedLibraryItemIds.add(libraryItem.id)
             episodesUpdated++
           }
         }
       })
 
-      for (const libraryItem of updatedLibraryItems) {
-        Logger.info(`[PodcastController] Batch updated episodes for podcast "${libraryItem.media.title}"`)
-        SocketAuthority.libraryItemEmitter('item_updated', libraryItem)
-      }
+      await emitUpdatedPodcastItems(
+        [...updatedLibraryItemIds],
+        (libraryItem) => `[PodcastController] Batch updated episodes for podcast "${libraryItem.media.title}"`
+      )
 
       res.json({ success: true, updates: episodesUpdated })
     } catch (error) {
@@ -780,38 +808,41 @@ class PodcastController {
     const hardDelete = req.query.hard === '1'
 
     try {
-      const resolved = await resolveRequestedPodcastEpisodes(req.body?.episodes, req.user, { expanded: true })
+      const resolved = await resolveRequestedPodcastEpisodes(req.body?.episodes, req.user, {
+        expanded: false,
+        includeLibraryFiles: true
+      })
       if (resolved.errorStatus) return sendErrorResult(res, resolved)
 
       if (!resolved.resolvedEpisodes.length) {
         return res.status(404).send('Episodes not found')
       }
 
-      const matchedByLibraryItem = new Map()
+      const matchedByLibraryItemId = new Map()
       const removedEpisodes = []
       for (const { libraryItem, episode } of resolved.resolvedEpisodes) {
-        let list = matchedByLibraryItem.get(libraryItem)
-        if (!list) {
-          list = []
-          matchedByLibraryItem.set(libraryItem, list)
+        let entry = matchedByLibraryItemId.get(libraryItem.id)
+        if (!entry) {
+          entry = { libraryItem, podcastId: libraryItem.media.id, episodes: [] }
+          matchedByLibraryItemId.set(libraryItem.id, entry)
         }
-        list.push(episode)
+        entry.episodes.push(episode)
         removedEpisodes.push(episode)
       }
 
       const removedEpisodeIds = removedEpisodes.map((ep) => ep.id)
       await Database.playlistModel.removeMediaItemsFromPlaylists(removedEpisodeIds)
-      await deleteEpisodesInTransaction(removedEpisodeIds, matchedByLibraryItem)
+      await deleteEpisodesInTransaction(removedEpisodeIds, matchedByLibraryItemId)
       libraryItemsPodcastFilters.clearCountCache('podcastEpisode', 'afterDestroy')
 
       if (hardDelete) {
         await removeEpisodeAudioFiles(removedEpisodes)
       }
 
-      for (const [libraryItem, episodesToRemove] of matchedByLibraryItem) {
-        Logger.info(`[PodcastController] Batch deleted ${episodesToRemove.length} episode(s) from podcast "${libraryItem.media.title}"`)
-        SocketAuthority.libraryItemEmitter('item_updated', libraryItem)
-      }
+      await emitUpdatedPodcastItems([...matchedByLibraryItemId.keys()], (libraryItem) => {
+        const episodesToRemove = matchedByLibraryItemId.get(libraryItem.id)?.episodes || []
+        return `[PodcastController] Batch deleted ${episodesToRemove.length} episode(s) from podcast "${libraryItem.media.title}"`
+      })
 
       res.json({ success: true, removed: removedEpisodeIds.length })
     } catch (error) {

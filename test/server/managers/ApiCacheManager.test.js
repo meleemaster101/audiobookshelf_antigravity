@@ -186,4 +186,108 @@ describe('ApiCacheManager', () => {
       expect(manager.getModelName({ model: { name: 'mediaProgress' } })).to.equal('mediaProgress')
     })
   })
+
+  describe('per-user slice tracking', () => {
+    afterEach(() => {
+      sinon.restore()
+    })
+
+    function makeReq(id, username, url) {
+      return { user: { id, username }, url, query: {} }
+    }
+
+    function makeRes() {
+      return {
+        send: sinon.spy(),
+        getHeaders: sinon.stub().returns({ 'content-type': 'application/json' }),
+        statusCode: 200,
+        status: sinon.spy(),
+        set: sinon.spy()
+      }
+    }
+
+    it('invalidates only the affected user and avoids JSON.parse on tracked entries', () => {
+      manager = new ApiCacheManager()
+      const user1Personalized = makeReq('user-1', 'alice', '/libraries/lib-1/personalized')
+      const user1Recent = makeReq('user-1', 'alice', '/libraries/lib-1/recent-episodes')
+      const user1Me = makeReq('user-1', 'alice', '/me/progress')
+      const user2Personalized = makeReq('user-2', 'bob', '/libraries/lib-1/personalized')
+      const user2Me = makeReq('user-2', 'bob', '/me/progress')
+
+      for (const r of [user1Personalized, user1Recent, user1Me, user2Personalized, user2Me]) {
+        const fakeRes = makeRes()
+        manager.middleware(r, fakeRes, sinon.spy())
+        fakeRes.send(`data:${r.user.id}:${r.url}`)
+      }
+
+      // Start in-flight requests for both users
+      const user1InFlightRes = makeRes()
+      const user2InFlightRes = makeRes()
+      manager.middleware(makeReq('user-1', 'alice', '/libraries/lib-1/personalized?page=2'), user1InFlightRes, sinon.spy())
+      manager.middleware(makeReq('user-2', 'bob', '/libraries/lib-1/personalized?page=2'), user2InFlightRes, sinon.spy())
+
+      const parseSpy = sinon.spy(JSON, 'parse')
+      manager.clear({ name: 'mediaProgress', userId: 'user-1' }, 'afterUpdate')
+      expect(parseSpy.called).to.be.false
+
+      expect(manager.cache.get(JSON.stringify({ user: 'alice', url: '/libraries/lib-1/personalized' }))).to.be.undefined
+      expect(manager.cache.get(JSON.stringify({ user: 'alice', url: '/libraries/lib-1/recent-episodes' }))).to.be.undefined
+      expect(manager.cache.get(JSON.stringify({ user: 'alice', url: '/me/progress' }))).to.be.undefined
+      expect(manager.cache.get(JSON.stringify({ user: 'bob', url: '/libraries/lib-1/personalized' }))).to.not.be.undefined
+      expect(manager.cache.get(JSON.stringify({ user: 'bob', url: '/me/progress' }))).to.not.be.undefined
+
+      user1InFlightRes.send('stale-alice')
+      user2InFlightRes.send('fresh-bob')
+      expect(manager.cache.get(JSON.stringify({ user: 'alice', url: '/libraries/lib-1/personalized?page=2' }))).to.be.undefined
+      expect(manager.cache.get(JSON.stringify({ user: 'bob', url: '/libraries/lib-1/personalized?page=2' }))?.body).to.equal('fresh-bob')
+    })
+
+    it('does not clear cache on empty bulk hook arrays', () => {
+      manager = new ApiCacheManager()
+      const fakeRes = makeRes()
+      const statsReq = makeReq('user-1', 'alice', '/libraries/lib-1/stats')
+      manager.middleware(statsReq, fakeRes, sinon.spy())
+      fakeRes.send('stats-data')
+
+      manager.clear([], 'afterBulkCreate')
+
+      expect(manager.cache.get(JSON.stringify({ user: 'alice', url: '/libraries/lib-1/stats' }))?.body).to.equal('stats-data')
+    })
+
+    it('invalidates only the affected user on afterUpsert tuples', () => {
+      manager = new ApiCacheManager()
+      for (const r of [makeReq('user-1', 'alice', '/me/progress'), makeReq('user-2', 'bob', '/me/progress')]) {
+        const fakeRes = makeRes()
+        manager.middleware(r, fakeRes, sinon.spy())
+        fakeRes.send(`data:${r.user.id}`)
+      }
+
+      manager.clear([{ name: 'playbackSession', userId: 'user-1' }, true], 'afterUpsert')
+
+      expect(manager.cache.get(JSON.stringify({ user: 'alice', url: '/me/progress' }))).to.be.undefined
+      expect(manager.cache.get(JSON.stringify({ user: 'bob', url: '/me/progress' }))?.body).to.equal('data:user-2')
+    })
+
+    it('does not track oversized responses rejected by LRUCache maxSize', () => {
+      manager = new ApiCacheManager()
+      const fakeRes = makeRes()
+      manager.middleware(makeReq('user-1', 'alice', '/libraries/lib-1/personalized'), fakeRes, sinon.spy())
+      fakeRes.send('x'.repeat(11 * 1000 * 1000))
+
+      expect(manager.cache.size).to.equal(0)
+      expect(manager.trackedKeys.size).to.equal(0)
+      expect(manager.personalizedKeysByUser.size).to.equal(0)
+    })
+
+    it('marks unscoped in-flight requests before send so concurrent per-user clears invalidate them', () => {
+      manager = new ApiCacheManager()
+      const inFlightRes = makeRes()
+      manager.middleware({ user: { username: 'legacy' }, url: '/libraries/lib-1/personalized', query: {} }, inFlightRes, sinon.spy())
+
+      manager.clear({ name: 'mediaProgress', userId: 'user-1' }, 'afterUpdate')
+      inFlightRes.send('stale-unscoped')
+
+      expect(manager.cache.get(JSON.stringify({ user: 'legacy', url: '/libraries/lib-1/personalized' }))).to.be.undefined
+    })
+  })
 })

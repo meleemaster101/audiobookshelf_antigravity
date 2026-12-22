@@ -126,7 +126,7 @@ describe('rateLimiterFactory', () => {
     sinon.restore()
   })
 
-  it('shares one bucket across rotating client IP headers and returns 429 after max failures', async () => {
+  it('ignores spoofed client IP headers when trust proxy is disabled and returns 429 after max failures', async () => {
     const app = express()
     const limiter = RateLimiterFactory.getAuthRateLimiter()
     app.post('/login', limiter, (req, res) => {
@@ -147,6 +147,66 @@ describe('rateLimiterFactory', () => {
       }
 
       expect(statuses).to.deep.equal([401, 401, 401, 429])
+      expect(Logger.warn.calledWithMatch(/IP: 127\.0\.0\.1/)).to.equal(true)
+    } finally {
+      await closeServer(server)
+    }
+  })
+
+  it('uses separate buckets for distinct client IPs when trust proxy is enabled', async () => {
+    const app = express()
+    app.set('trust proxy', 1)
+    const limiter = RateLimiterFactory.getAuthRateLimiter()
+    app.post('/login', limiter, (req, res) => {
+      res.status(401).json({ error: 'Unauthorized' })
+    })
+
+    const { server, port } = await listen(app)
+    try {
+      const attackerStatuses = []
+      for (let i = 0; i < 4; i++) {
+        const result = await postLogin(port, {
+          headers: {
+            'X-Forwarded-For': '203.0.113.10'
+          }
+        })
+        attackerStatuses.push(result.status)
+      }
+
+      const otherUser = await postLogin(port, {
+        headers: {
+          'X-Forwarded-For': '203.0.113.20'
+        }
+      })
+
+      expect(attackerStatuses).to.deep.equal([401, 401, 401, 429])
+      expect(otherUser.status).to.equal(401)
+      expect(Logger.warn.calledWithMatch(/IP: 203\.0\.113\.10/)).to.equal(true)
+    } finally {
+      await closeServer(server)
+    }
+  })
+
+  it('groups IPv6 addresses by /64 prefix when rate limiting logins', async () => {
+    const app = express()
+    app.set('trust proxy', 1)
+    const limiter = RateLimiterFactory.getAuthRateLimiter()
+    app.post('/login', limiter, (req, res) => {
+      res.status(401).json({ error: 'Unauthorized' })
+    })
+
+    const { server, port } = await listen(app)
+    try {
+      const sameSubnetStatuses = []
+      for (const addr of ['2001:db8:abcd:12::1', '2001:db8:abcd:12::2', '2001:db8:abcd:12::3', '2001:db8:abcd:12::4']) {
+        const result = await postLogin(port, { headers: { 'X-Forwarded-For': addr } })
+        sameSubnetStatuses.push(result.status)
+      }
+      const differentSubnet = await postLogin(port, { headers: { 'X-Forwarded-For': '2001:db8:abcd:13::1' } })
+
+      expect(sameSubnetStatuses).to.deep.equal([401, 401, 401, 429])
+      expect(differentSubnet.status).to.equal(401)
+      expect(Logger.warn.calledWithMatch(/IP: 2001:db8:abcd:12::\/64/)).to.equal(true)
     } finally {
       await closeServer(server)
     }

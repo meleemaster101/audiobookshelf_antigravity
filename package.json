@@ -3,6 +3,7 @@
   "version": "3.0.0",
   "buildNumber": 1,
   "clientReactRelease": "v1.0.1",
+  "clientReactReleaseSha256": "2d36d36e6ee435094feeb771043684b29fb0525bfb93b22218724d07505bd8c8",
   "description": "Self-hosted audiobook and podcast server",
   "main": "dist-server/index.js",
   "scripts": {

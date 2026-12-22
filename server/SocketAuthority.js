@@ -48,6 +48,13 @@ class SocketAuthority {
     return Object.values(this.clients).filter((c) => c.user?.id === userId)
   }
 
+  hasAuthorizedClients() {
+    for (const socketId in this.clients) {
+      if (this.clients[socketId].user) return true
+    }
+    return false
+  }
+
   /**
    * Emits event to all authorized clients
    * @param {string} evt
@@ -113,9 +120,13 @@ class SocketAuthority {
    * @param {import('./models/LibraryItem')} libraryItem
    */
   libraryItemEmitter(evt, libraryItem) {
+    let payload = null
     for (const socketId in this.clients) {
       if (this.clients[socketId].user?.checkCanAccessLibraryItem(libraryItem)) {
-        this.clients[socketId].socket.emit(evt, libraryItem.toOldJSONExpanded())
+        if (payload === null) {
+          payload = libraryItem.toOldJSONExpanded()
+        }
+        this.clients[socketId].socket.emit(evt, payload)
       }
     }
   }
@@ -128,13 +139,21 @@ class SocketAuthority {
    * @param {import('./models/LibraryItem')[]} libraryItems
    */
   libraryItemsEmitter(evt, libraryItems) {
+    const serializedByItem = new Map()
     for (const socketId in this.clients) {
       if (this.clients[socketId].user) {
         const libraryItemsAccessibleToUser = libraryItems.filter((li) => this.clients[socketId].user.checkCanAccessLibraryItem(li))
         if (libraryItemsAccessibleToUser.length) {
           this.clients[socketId].socket.emit(
             evt,
-            libraryItemsAccessibleToUser.map((li) => li.toOldJSONExpanded())
+            libraryItemsAccessibleToUser.map((li) => {
+              let payload = serializedByItem.get(li)
+              if (payload === undefined) {
+                payload = li.toOldJSONExpanded()
+                serializedByItem.set(li, payload)
+              }
+              return payload
+            })
           )
         }
       }

@@ -16,6 +16,11 @@ name: Debian package
 
 on:
   workflow_dispatch:
+    inputs:
+      publish:
+        description: 'Publish the built package to the apt archive'
+        type: boolean
+        default: false
   push:
     tags:
       - 'v*.*.*'
@@ -46,7 +51,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y jq fakeroot
-          npm install -g @yao-pkg/pkg
+          npm install -g @yao-pkg/pkg@6.27.0
 
       - name: Build the Debian package
         id: package
@@ -73,6 +78,7 @@ jobs:
           if-no-files-found: error
 
   publish-apt-archive:
+    if: github.event_name == 'push' || inputs.publish == true
     needs: build
     runs-on: ubuntu-24.04
     steps:

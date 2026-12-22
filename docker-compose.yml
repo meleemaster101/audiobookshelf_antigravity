@@ -21,6 +21,10 @@ services:
       # you are running ABS on
       - ./config:/config
     restart: unless-stopped
+    # When running behind a reverse proxy, set TRUST_PROXY (hop count or subnet, e.g. loopback)
+    # so login rate limiting and forwarded host/proto headers trust the proxy only:
+    # environment:
+    #   - TRUST_PROXY=1
     # You can use the following user directive to run the ABS
     # docker container as a specific user. You will need to change
     # the UID and GID to the correct values for your user.

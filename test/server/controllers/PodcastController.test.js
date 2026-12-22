@@ -544,6 +544,7 @@ describe('PodcastController batch episode endpoints', () => {
     })
 
     it('updates episodes across podcasts in a transaction, omits missing entries, and emits once per modified podcast', async () => {
+      sinon.stub(SocketAuthority, 'hasAuthorizedClients').returns(true)
       const emitStub = sinon.stub(SocketAuthority, 'libraryItemEmitter')
       const res = createFakeRes()
 
@@ -579,6 +580,7 @@ describe('PodcastController batch episode endpoints', () => {
     })
 
     it('returns updates: 0 and emits no socket events when payloads produce no changes', async () => {
+      const findExpandedSpy = sinon.spy(Database.libraryItemModel, 'findAllExpandedWhere')
       const emitStub = sinon.stub(SocketAuthority, 'libraryItemEmitter')
       const res = createFakeRes()
 
@@ -591,10 +593,76 @@ describe('PodcastController batch episode endpoints', () => {
       )
 
       expect(res.json.calledOnceWith({ success: true, updates: 0 })).to.be.true
+      expect(findExpandedSpy.called).to.be.false
       expect(emitStub.called).to.be.false
     })
 
+    it('loads expanded items only for modified podcasts when sockets are connected', async () => {
+      sinon.stub(SocketAuthority, 'hasAuthorizedClients').returns(true)
+      const findExpandedSpy = sinon.spy(Database.libraryItemModel, 'findAllExpandedWhere')
+      const emitStub = sinon.stub(SocketAuthority, 'libraryItemEmitter')
+      const res = createFakeRes()
+
+      await PodcastController.batchUpdateEpisodes(
+        {
+          user,
+          body: [
+            { libraryItemId: podcastItem1.id, episodeId: episode1.id, payload: { title: 'Ep 1 Changed' } },
+            { libraryItemId: podcastItem2.id, episodeId: episode3.id, payload: { title: 'Ep 3' } }
+          ]
+        },
+        res
+      )
+
+      expect(res.json.calledOnceWith({ success: true, updates: 1 })).to.be.true
+      expect(findExpandedSpy.calledOnce).to.be.true
+      expect(findExpandedSpy.firstCall.args[0]).to.deep.equal({ id: [podcastItem1.id] })
+      expect(emitStub.calledOnce).to.be.true
+    })
+
+    it('skips findAllExpandedWhere when no socket clients are connected', async () => {
+      sinon.stub(SocketAuthority, 'hasAuthorizedClients').returns(false)
+      const findExpandedSpy = sinon.spy(Database.libraryItemModel, 'findAllExpandedWhere')
+      const emitStub = sinon.stub(SocketAuthority, 'libraryItemEmitter')
+      const res = createFakeRes()
+
+      await PodcastController.batchUpdateEpisodes(
+        {
+          user,
+          body: [{ libraryItemId: podcastItem1.id, episodeId: episode1.id, payload: { title: 'Ep 1 Silent' } }]
+        },
+        res
+      )
+
+      expect(res.json.calledOnceWith({ success: true, updates: 1 })).to.be.true
+      expect(findExpandedSpy.called).to.be.false
+      expect(emitStub.called).to.be.false
+      await episode1.reload()
+      expect(episode1.title).to.equal('Ep 1 Silent')
+    })
+
+    it('still returns 200 when post-commit broadcast query fails in batchUpdateEpisodes', async () => {
+      sinon.stub(SocketAuthority, 'hasAuthorizedClients').returns(true)
+      sinon.stub(Database.libraryItemModel, 'findAllExpandedWhere').rejects(new Error('SQLITE_BUSY'))
+      const res = createFakeRes()
+
+      await PodcastController.batchUpdateEpisodes(
+        {
+          user,
+          body: [{ libraryItemId: podcastItem1.id, episodeId: episode1.id, payload: { title: 'Ep 1 Committed' } }]
+        },
+        res
+      )
+
+      expect(res.json.calledOnceWith({ success: true, updates: 1 })).to.be.true
+      expect(res.status.calledWith(500)).to.be.false
+      expect(Logger.error.calledOnce).to.be.true
+      await episode1.reload()
+      expect(episode1.title).to.equal('Ep 1 Committed')
+    })
+
     it('rolls back transaction and returns 500 when saving an episode fails mid-batch', async () => {
+      const findExpandedSpy = sinon.spy(Database.libraryItemModel, 'findAllExpandedWhere')
       const emitStub = sinon.stub(SocketAuthority, 'libraryItemEmitter')
       const originalSave = Database.podcastEpisodeModel.prototype.save
       let saveCalls = 0
@@ -618,6 +686,7 @@ describe('PodcastController batch episode endpoints', () => {
 
       expect(res.status.calledOnceWith(500)).to.be.true
       expect(res.send.calledOnceWith('Failed to update episodes')).to.be.true
+      expect(findExpandedSpy.called).to.be.false
       expect(emitStub.called).to.be.false
 
       await episode1.reload()
@@ -713,6 +782,7 @@ describe('PodcastController batch episode endpoints', () => {
       const playlistStub = sinon.stub(Database.playlistModel, 'removeMediaItemsFromPlaylists').resolves()
       const cacheStub = sinon.stub(libraryItemsPodcastFilters, 'clearCountCache')
       const fsRemoveStub = sinon.stub(fs, 'remove').resolves()
+      sinon.stub(SocketAuthority, 'hasAuthorizedClients').returns(true)
       const emitStub = sinon.stub(SocketAuthority, 'libraryItemEmitter')
 
       const res = createFakeRes()
@@ -759,6 +829,53 @@ describe('PodcastController batch episode endpoints', () => {
       ])
     })
 
+    it('skips findAllExpandedWhere when no socket clients are connected', async () => {
+      user.permissions = { ...user.permissions, delete: true }
+      sinon.stub(Database.playlistModel, 'removeMediaItemsFromPlaylists').resolves()
+      sinon.stub(libraryItemsPodcastFilters, 'clearCountCache')
+      sinon.stub(SocketAuthority, 'hasAuthorizedClients').returns(false)
+      const findExpandedSpy = sinon.spy(Database.libraryItemModel, 'findAllExpandedWhere')
+      const emitStub = sinon.stub(SocketAuthority, 'libraryItemEmitter')
+      const res = createFakeRes()
+
+      await PodcastController.batchDeleteEpisodes(
+        {
+          user,
+          query: {},
+          body: { episodes: [{ libraryItemId: podcastItem1.id, episodeId: episode1.id }] }
+        },
+        res
+      )
+
+      expect(res.json.calledOnceWith({ success: true, removed: 1 })).to.be.true
+      expect(findExpandedSpy.called).to.be.false
+      expect(emitStub.called).to.be.false
+      expect(await Database.podcastEpisodeModel.findByPk(episode1.id)).to.be.null
+    })
+
+    it('still returns 200 when post-commit broadcast query fails in batchDeleteEpisodes', async () => {
+      user.permissions = { ...user.permissions, delete: true }
+      sinon.stub(Database.playlistModel, 'removeMediaItemsFromPlaylists').resolves()
+      sinon.stub(libraryItemsPodcastFilters, 'clearCountCache')
+      sinon.stub(SocketAuthority, 'hasAuthorizedClients').returns(true)
+      sinon.stub(Database.libraryItemModel, 'findAllExpandedWhere').rejects(new Error('SQLITE_BUSY'))
+      const res = createFakeRes()
+
+      await PodcastController.batchDeleteEpisodes(
+        {
+          user,
+          query: {},
+          body: { episodes: [{ libraryItemId: podcastItem1.id, episodeId: episode1.id }] }
+        },
+        res
+      )
+
+      expect(res.json.calledOnceWith({ success: true, removed: 1 })).to.be.true
+      expect(res.status.calledWith(500)).to.be.false
+      expect(Logger.error.calledOnce).to.be.true
+      expect(await Database.podcastEpisodeModel.findByPk(episode1.id)).to.be.null
+    })
+
     it('hard-deletes audio files when hard=1 and continues if one unlink fails', async () => {
       user.permissions = { ...user.permissions, delete: true }
       sinon.stub(Database.playlistModel, 'removeMediaItemsFromPlaylists').resolves()
@@ -795,6 +912,7 @@ describe('PodcastController batch episode endpoints', () => {
 
     it('returns 500 and does not unlink files when database deletion fails unexpectedly', async () => {
       user.permissions = { ...user.permissions, delete: true }
+      const findExpandedSpy = sinon.spy(Database.libraryItemModel, 'findAllExpandedWhere')
       sinon.stub(Database.playlistModel, 'removeMediaItemsFromPlaylists').resolves()
       const fsRemoveStub = sinon.stub(fs, 'remove').resolves()
       const emitStub = sinon.stub(SocketAuthority, 'libraryItemEmitter')
@@ -812,6 +930,7 @@ describe('PodcastController batch episode endpoints', () => {
 
       expect(res.status.calledOnceWith(500)).to.be.true
       expect(res.send.calledOnceWith('Failed to delete episodes')).to.be.true
+      expect(findExpandedSpy.called).to.be.false
       expect(fsRemoveStub.called).to.be.false
       expect(emitStub.called).to.be.false
     })

@@ -9,11 +9,20 @@ COPY package.json /fetch/package.json
 COPY scripts/fetch-client-react-runtime.js /fetch/scripts/fetch-client-react-runtime.js
 RUN node scripts/fetch-client-react-runtime.js --out /out/client-react
 
-# Apply the default base path at build time, so a container with the default
-# ROUTER_BASE_PATH doesn't rewrite .next at startup.
-RUN ROUTER_BASE_PATH=/audiobookshelf node --input-type=module -e "\
+ARG ROUTER_BASE_PATH="/audiobookshelf"
+
+# Apply the configured base path at build time (default /audiobookshelf), so a container
+# with that ROUTER_BASE_PATH doesn't rewrite .next at startup.
+RUN ROUTER_BASE_PATH="${ROUTER_BASE_PATH}" node --input-type=module -e "\
   const m = await import('/out/client-react/scripts/rewriteBuildBasePath.mjs'); \
   if (!m.rewriteBuildBasePath('/out/client-react/.next', m.getConfiguredBasePath())) throw new Error('Base path was not applied');"
+
+# Normalize runtime permissions in the fetch stage so the final image does not
+# duplicate .next in a second layer. Keep compiled server files read-only to
+# non-root users and grant write access only to .next/cache for Next's disk cache.
+RUN chmod -R u=rwX,go=rX /out/client-react && \
+  mkdir -p /out/client-react/.next/cache && \
+  chmod 1777 /out/client-react/.next/cache
 
 ### STAGE 1: Compile server on the builder CPU (avoid QEMU SIGILL from tsc on arm64) ###
 FROM --platform=$BUILDPLATFORM node:24-alpine AS compile-server
@@ -45,11 +54,15 @@ COPY --from=compile-server /server/dist-server /server/dist-server
 
 RUN case "$TARGETPLATFORM" in \
   "linux/amd64") \
-  curl -L -o /tmp/library.zip "https://github.com/mikiher/nunicode-sqlite/releases/download/v1.2/libnusqlite3-linux-musl-x64.zip" ;; \
+  NUSQLITE3_URL="https://github.com/mikiher/nunicode-sqlite/releases/download/v1.2/libnusqlite3-linux-musl-x64.zip" && \
+  NUSQLITE3_SHA256="6fdd092b6ba471d9bd1d5c3b01da4ca2bd84f41b03c91ccc0db6d75f1d97e52d" ;; \
   "linux/arm64") \
-  curl -L -o /tmp/library.zip "https://github.com/mikiher/nunicode-sqlite/releases/download/v1.2/libnusqlite3-linux-musl-arm64.zip" ;; \
+  NUSQLITE3_URL="https://github.com/mikiher/nunicode-sqlite/releases/download/v1.2/libnusqlite3-linux-musl-arm64.zip" && \
+  NUSQLITE3_SHA256="91e2fc92e473f07c59df9b430e6ff120e1b56cd9a6317e61ea123259669788a7" ;; \
   *) echo "Unsupported platform: $TARGETPLATFORM" && exit 1 ;; \
   esac && \
+  curl -fsSL -o /tmp/library.zip "$NUSQLITE3_URL" && \
+  echo "${NUSQLITE3_SHA256}  /tmp/library.zip" | sha256sum -c - && \
   unzip /tmp/library.zip -d $NUSQLITE3_DIR && \
   rm /tmp/library.zip
 
@@ -69,11 +82,9 @@ RUN apk add --no-cache --update \
 
 WORKDIR /app
 
-# Keep .next writable for any user: Next writes its image cache to .next/cache,
-# and a custom ROUTER_BASE_PATH is applied at startup. If .next/cache can't be
-# written to, the client turns off Next's disk caches.
+# Permissions are normalized in the fetch-client stage so .next is not duplicated
+# in a second layer: server code stays read-only to non-root users, and .next/cache is writable.
 COPY --from=fetch-client /out/client-react /app/client-react
-RUN chmod -R a+rwX /app/client-react/.next
 COPY --from=build-server /server /app
 COPY --from=build-server ${NUSQLITE3_PATH} ${NUSQLITE3_PATH}
 

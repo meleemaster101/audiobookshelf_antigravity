@@ -103,6 +103,22 @@ class TokenManager {
   }
 
   /**
+   * Verify a refresh JWT signature, expiration, and token type without hitting the database.
+   *
+   * @param {unknown} token
+   * @returns {Object|null}
+   */
+  static verifyRefreshToken(token) {
+    if (typeof token !== 'string' || !token || !TokenManager.TokenSecret) return null
+    try {
+      const decoded = jwt.verify(token, TokenManager.TokenSecret)
+      return decoded?.type === 'refresh' ? decoded : null
+    } catch {
+      return null
+    }
+  }
+
+  /**
    * Generate access token for a given user
    *
    * @param {{ id:string, username:string }} user
