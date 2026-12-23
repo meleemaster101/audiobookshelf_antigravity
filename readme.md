@@ -1,4 +1,4 @@
-> **AI Disclosure:** This repository is a private, AI-modified fork of [advplyr/audiobookshelf](https://github.com/advplyr/audiobookshelf). The unauthenticated security hardening, performance fixes, build/workflow updates, documentation notes, and associated tests added on top of upstream `v3.0.1` (`a77c777f`) were generated and verified with the assistance of AI (Antigravity). Please review all changes before deploying to production.
+> **AI Disclosure:** This repository is an AI-modified fork of [advplyr/audiobookshelf](https://github.com/advplyr/audiobookshelf). The unauthenticated security hardening, performance fixes, build/workflow updates, documentation notes, and associated tests added on top of upstream `v3.0.1` (`a77c777f`) were generated and verified with the assistance of AI (Antigravity). Please review all changes before deploying to production.
 
 <br />
 <div align="center">
