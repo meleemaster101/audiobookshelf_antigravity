@@ -36,7 +36,8 @@ jobs:
 
       - name: Install libnusqlite3
         run: |
-          curl -fsSL -o /tmp/libnusqlite3.zip "https://github.com/mikiher/nunicode-sqlite/releases/download/v1.2/libnusqlite3-linux-x64.zip"
+          curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors -o /tmp/libnusqlite3.zip "https://github.com/mikiher/nunicode-sqlite/releases/download/v1.2/libnusqlite3-linux-x64.zip"
+          echo "6f82c7561224ee971f39bb341d0d2daf0b182ced496e254c5d14a3189dbcf7d5  /tmp/libnusqlite3.zip" | sha256sum -c -
           unzip -o /tmp/libnusqlite3.zip -d /tmp/nusqlite3
           echo "NUSQLITE3_PATH=/tmp/nusqlite3/libnusqlite3.so" >> "$GITHUB_ENV"
           rm /tmp/libnusqlite3.zip
