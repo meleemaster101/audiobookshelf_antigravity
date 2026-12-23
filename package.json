@@ -1,9 +1,9 @@
 {
   "name": "audiobookshelf",
-  "version": "3.0.0",
+  "version": "3.0.1",
   "buildNumber": 1,
-  "clientReactRelease": "v1.0.1",
-  "clientReactReleaseSha256": "2d36d36e6ee435094feeb771043684b29fb0525bfb93b22218724d07505bd8c8",
+  "clientReactRelease": "v1.1.0",
+  "clientReactReleaseSha256": "05d987f278721adaf555f2f2df39969214beb85e5f2889bda73750431d108c32",
   "description": "Self-hosted audiobook and podcast server",
   "main": "dist-server/index.js",
   "scripts": {
