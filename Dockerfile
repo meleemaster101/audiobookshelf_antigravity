@@ -75,7 +75,8 @@ ARG NUSQLITE3_DIR
 ARG NUSQLITE3_PATH
 
 # Install only runtime dependencies
-RUN apk add --no-cache --update \
+RUN apk upgrade --no-cache && \
+  apk add --no-cache \
   tzdata \
   ffmpeg \
   tini
