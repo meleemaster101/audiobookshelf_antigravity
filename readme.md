@@ -1,8 +1,8 @@
-> **AI Disclosure:** This repository is an AI-modified fork of [advplyr/audiobookshelf](https://github.com/advplyr/audiobookshelf). The unauthenticated security hardening, performance fixes, build/workflow updates, documentation notes, and associated tests added on top of upstream `v3.0.1` (`a77c777f`) were generated and verified with the assistance of AI (Antigravity). Please review all changes before deploying to production.
+> **AI Disclosure:** This repository is an AI-modified fork of [audiobookshelf/audiobookshelf](https://github.com/audiobookshelf/audiobookshelf). The unauthenticated security hardening, performance fixes, build/workflow updates, documentation notes, and associated tests added on top of upstream commit `9d005176` were generated and verified with the assistance of AI (Antigravity). Please review all changes before deploying to production.
 
 <br />
 <div align="center">
-   <img alt="Audiobookshelf Banner" src="https://github.com/advplyr/audiobookshelf/raw/master/images/banner.svg" width="600">
+   <img alt="Audiobookshelf Banner" src="https://github.com/audiobookshelf/audiobookshelf/raw/master/images/banner.svg" width="600">
 
   <p align="center">
     <br />
@@ -41,7 +41,7 @@ Audiobookshelf is a self-hosted audiobook and podcast server.
   - Send ebook to device (i.e. Kindle)
 - Open RSS feeds for podcasts and audiobooks
 
-Is there a feature you are looking for? [Suggest it](https://github.com/advplyr/audiobookshelf/issues/new/choose)
+Is there a feature you are looking for? [Suggest it](https://github.com/audiobookshelf/audiobookshelf/issues/new/choose)
 
 Join us on [Discord](https://discord.gg/HQgCbd6E75)
 
@@ -63,7 +63,7 @@ Using Test Flight: https://testflight.apple.com/join/wiic7QIW **_(beta is full)_
 
 <br />
 
-<img alt="Library Screenshot" src="https://github.com/advplyr/audiobookshelf/raw/master/images/DemoLibrary.png" />
+<img alt="Library Screenshot" src="https://github.com/audiobookshelf/audiobookshelf/raw/master/images/DemoLibrary.png" />
 
 <br />
 
@@ -79,13 +79,15 @@ See [library docs](https://audiobookshelf.org/docs/category/libraries) for suppo
 
 See [install docs](https://audiobookshelf.org/docs/category/installation)
 
+Docker image: [`ghcr.io/advplyr/audiobookshelf`](https://github.com/users/advplyr/packages/container/package/audiobookshelf)
+
 <br />
 
 # Reverse Proxy Set Up
 
 #### Important! Audiobookshelf requires a websocket connection.
 
-#### Note: Using a subfolder is supported with no additional changes but the path must be `/audiobookshelf` (this is not changeable). See [discussion](https://github.com/advplyr/audiobookshelf/discussions/3535)
+#### Note: Using a subfolder is supported with no additional changes but the path must be `/audiobookshelf` (this is not changeable). See [discussion](https://github.com/audiobookshelf/audiobookshelf/discussions/3535)
 
 #### Note: When running behind a reverse proxy, set `TRUST_PROXY=1` (or your proxy's hop count/subnet, e.g. `loopback`) so login rate limiting keys on client IPs rather than the proxy IP and forwarded host/proto headers are accepted only from the proxy.
 

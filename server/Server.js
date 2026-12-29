@@ -15,7 +15,7 @@ const is = require('./libs/requestIp/isJs')
 const fileUtils = require('./utils/fileUtils')
 const { sweepUploadTempFiles } = require('./utils/fileUploadMiddleware')
 const { toNumber } = require('./utils/index')
-const { getRequestOrigin, isPermissiveTrustProxyInput, parseTrustProxy, sanitizeProxyHeadersMiddleware, createRefreshRscGuardMiddleware } = require('./utils/requestUtils')
+const { getRequestOrigin, parseQueryString, isPermissiveTrustProxyInput, parseTrustProxy, sanitizeProxyHeadersMiddleware, createRefreshRscGuardMiddleware } = require('./utils/requestUtils')
 const { prepareReactClientDir } = require('./utils/reactClientRuntime')
 const Logger = require('./Logger')
 
@@ -307,6 +307,7 @@ class Server {
     await this.init()
 
     const app = express()
+    app.set('query parser', parseQueryString)
     if (isPermissiveTrustProxyInput(process.env.TRUST_PROXY)) {
       Logger.warn('[Server] TRUST_PROXY=true trusts arbitrary spoofed proxy headers; clamping to 1 hop. Set an explicit hop count (e.g. 1) or proxy subnet (e.g. "loopback").')
     }

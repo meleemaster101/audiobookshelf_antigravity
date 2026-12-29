@@ -5,7 +5,7 @@ const sinon = require('sinon')
 
 const jwt = require('../../../server/libs/jsonwebtoken')
 const TokenManager = require('../../../server/auth/TokenManager')
-const { isRequestSecure, getRequestProtocol, getRequestOrigin, isPermissiveTrustProxyInput, parseTrustProxy, isValidForwardedHost, sanitizeProxyHeadersMiddleware, normalizeRequestPathname, createRefreshRscGuardMiddleware } = require('../../../server/utils/requestUtils')
+const { isRequestSecure, getRequestProtocol, getRequestOrigin, parseQueryString, isPermissiveTrustProxyInput, parseTrustProxy, isValidForwardedHost, sanitizeProxyHeadersMiddleware, normalizeRequestPathname, createRefreshRscGuardMiddleware } = require('../../../server/utils/requestUtils')
 
 function mockReq({ secure = false, host = 'books.example.com', xForwardedProto = null } = {}) {
   return {
@@ -257,6 +257,25 @@ describe('requestUtils', () => {
       } finally {
         await new Promise((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())))
       }
+    })
+  })
+
+  it('parseQueryString keeps values as strings', () => {
+    expect(parseQueryString('include=rssfeed,share&limit=10')).to.deep.equal({
+      include: 'rssfeed,share',
+      limit: '10'
+    })
+  })
+
+  it('parseQueryString does not parse nested keys as objects', () => {
+    expect(parseQueryString('include[toString]=1')).to.deep.equal({
+      'include[toString]': '1'
+    })
+  })
+
+  it('parseQueryString uses the first value when a key is repeated', () => {
+    expect(parseQueryString('include=a&include=b')).to.deep.equal({
+      include: 'a'
     })
   })
 })
