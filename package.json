@@ -2,8 +2,8 @@
   "name": "audiobookshelf",
   "version": "3.0.1",
   "buildNumber": 1,
-  "clientReactRelease": "v1.1.0",
-  "clientReactReleaseSha256": "05d987f278721adaf555f2f2df39969214beb85e5f2889bda73750431d108c32",
+  "clientReactRelease": "v1.2.0",
+  "clientReactReleaseSha256": "b85f21a69b5d4ce529c09000540d7ddb544db7393fcf50e7478b1402dc499507",
   "description": "Self-hosted audiobook and podcast server",
   "main": "dist-server/index.js",
   "scripts": {
@@ -54,7 +54,7 @@
     "htmlparser2": "^12.0.0",
     "lru-cache": "^10.0.3",
     "node-unrar-js": "^2.0.2",
-    "nodemailer": "^11.1.0",
+    "nodemailer": "^11.4.1",
     "openid-client": "^5.6.1",
     "p-throttle": "^4.1.1",
     "passport": "^0.6.0",
@@ -82,7 +82,7 @@
   "overrides": {
     "glob": "^15.0.10",
     "minimatch": "^11.0.22",
-    "tar": "^8.1.12",
+    "tar": "^8.2.3",
     "uuid": "^11.1.1"
   }
 }
